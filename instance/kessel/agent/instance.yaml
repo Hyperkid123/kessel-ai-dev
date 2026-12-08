@@ -12,6 +12,9 @@ env:
   BOT_INCLUDE_BACKLOG: 'true'
   BOT_CONFIG_PATH: instance/kessel
   BOT_EXECUTION_ENGINE: coordinator
+sandbox:
+  env:
+    SLACK_WEBHOOK_URL: "${{ secret('kessel-rehor', 'slack-webhook-url') }}"
 preflights:
   - gh-pr-status
   - gl-mr-status
