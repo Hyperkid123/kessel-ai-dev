@@ -9,7 +9,6 @@ image:
 env:
   BOT_INSTANCE_ID: 'Oisín na Suthain-Shíor-Oibre'
   BOT_LABEL: hcc-ai-kessel
-  BOT_BOARD_ID: '2379'
   BOT_INCLUDE_BACKLOG: 'true'
   BOT_CONFIG_PATH: instance/kessel
   BOT_EXECUTION_ENGINE: coordinator

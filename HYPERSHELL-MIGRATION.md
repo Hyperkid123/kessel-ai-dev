@@ -2,9 +2,11 @@
 
 **Status: preparation only.** This branch prepares dispatcher profiles for the two existing Kessel deployments. It does not enroll this repository in the dispatcher, publish or promote an image, change app-interface/GitOps, deploy anything, or authorize a cutover. No live resources were changed, and Rehor core is unchanged.
 
+**Merge is a cutover action.** Both running legacy Python bots sync `main` and fail closed when these profiles select `runtime: opencode`. Before merging this draft, durably pause both legacy scalers and verify both deployments have zero replicas. Merely merging it while they run stops them on their next config sync.
+
 ## Scope and invariants
 
-- Migrate both instances independently: `instance/kessel/agent/` (`devbot-kessel`, label `hcc-ai-kessel`) and `instance/gateway/agent/` (`devbot-gateway`, label `hcc-gateway-ai`). They share this repository, proxy, and memory-server, but keep separate instance IDs, Jira labels, boards, config paths, repo maps, MCP configuration, env presets, personas, and schedules.
+- Migrate `instance/kessel/agent/` (`devbot-kessel`, label `hcc-ai-kessel`) and `instance/gateway/agent/` (`devbot-gateway`, label `hcc-gateway-ai`). Enrollment is repository-wide, so both must be ready together. They share this repository, proxy, and memory-server, but keep separate instance IDs, Jira labels, boards, config paths, repo maps, MCP configuration, env presets, personas, and schedules.
 - The deployed values come from the app-interface SaaS file `data/services/insights/kessel/kessel-ai-dev.yml` plus each legacy template's effective defaults. Only non-secret identity/routing values are copied into `env`.
 - The legacy templates stay untouched: `deploy/template.yaml` (Kessel) and `deploy/gateway-template.yaml` (Gateway), including their KEDA `ScaledObject`s, NetworkPolicies, PostgreSQL sidecar, image parameters, and Slack secret wiring. Both app-interface targets use `ref: main`.
 - Do not run dispatcher and legacy polling against the same instance at the same time.
@@ -17,14 +19,18 @@
 | Legacy template | `deploy/template.yaml` | `deploy/gateway-template.yaml` |
 | `BOT_INSTANCE_ID` | `Oisín na Suthain-Shíor-Oibre` | `Matúš Čák Trenčiansky, Pán Siedmich Brán` |
 | `BOT_LABEL` | `hcc-ai-kessel` | `hcc-gateway-ai` |
-| Jira board | app-interface supplies `2379`; the Kessel template does not declare `BOT_BOARD_ID` — **configured-only drift** | `10850` (`BOT_BOARD_ID` in template and app-interface) |
+| Jira board | app-interface supplies `2379`, but the Kessel template does not pass it; profile omits `BOT_BOARD_ID` to preserve legacy behavior | `10850` (`BOT_BOARD_ID` in template and app-interface) |
 | Backlog intake | `BOT_INCLUDE_BACKLOG=true` (app-interface overrides the template default) | `BOT_INCLUDE_BACKLOG=true` |
 | Config path | `instance/kessel` | `instance/gateway` |
 | Env presets | `node`, `go`, `slack`, `container-scan` | `slack` |
 | Repo map | `project-repos.json` | `project-repos.json` |
 | MCP | `mcp-atlassian` via deployment `JIRA_MCP_URL` | `mcp-atlassian` via deployment `JIRA_MCP_URL` |
 
-The existing `project-repos.json`, `mcp.json`, personas, and `CLAUDE.md` content are preserved unchanged. The Kessel board-ID entry is the only configured identity that the deployed legacy template does not actually pass to the pod; this draft keeps the app-interface intent and labels the difference instead of editing GitOps or the legacy template.
+The existing `project-repos.json`, `mcp.json`, personas, and `CLAUDE.md` content are preserved unchanged. The Kessel board ID configured in app-interface never reaches the legacy pod. This draft omits it to preserve legacy behavior rather than enabling sprint assignment during migration.
+
+## Slack secrets
+
+Both profiles need distinct Slack webhooks. The proposed dedicated tier-2 Vault path is `<KESSEL_TIER2_VAULT_PATH>` until the team creates and confirms it; no placeholder secret value or active secret reference is included in this draft. After provisioning, add explicit per-profile `sandbox.env` references and matching scoped ExternalSecret and dispatcher RBAC in app-interface. Rotate both exposed webhooks and update the legacy references needed for rollback.
 
 ## OpenCode routing
 
@@ -46,11 +52,11 @@ Evidence for this route:
 
 ## Preflights
 
-The upstream `jira-sprint` default set is `gh-pr-status` and `gl-mr-status`. Both profiles declare those plus `jira-sprint` with the instance label and `include_backlog: true`. All three ids are registered TypeScript preflights in the pinned revision and current upstream `master`; no core preflight is added.
+The upstream `jira-sprint` preset declares `gh-pr-status`, `gl-mr-status`, and `jira-sprint`. Both profiles declare the corresponding registered TypeScript preflights, with their instance label and `include_backlog: true`. Rehor #720 added optional blocked-retry pacing inputs; these profiles retain their defaults.
 
 **Open parity gaps:**
 
-- The deployed Python runner receives `BOT_JIRA_EMAIL` from a Vault-backed secret key, and its sprint/backlog scan uses it for the bot-assigned candidate pass. `jira-sprint` exposes an optional literal `with.email`, but copying the deployment identity into `instance.yaml` would duplicate a deployment-owned value and drift on rotation. Rehor #678 / REHOR-278 supplies that deployment identity to the dispatcher's preflight context instead (merged `394edfd`, contained in the `f23332e` pin). The fallback is still dispatcher-side: it is active only once a dispatcher image containing that merge is deployed and a representative live cycle shows bot-assigned tickets are found. Until then the dispatcher scans unassigned candidates only and can miss bot-assigned tickets. No literal `with.email` is needed.
+- The deployed Python runner receives `BOT_JIRA_EMAIL` from a Vault-backed secret key, and its sprint/backlog scan uses it for the bot-assigned candidate pass. Rehor #678 / REHOR-278 supplies that identity to the dispatcher's preflight context without duplicating it in `instance.yaml`. The deployed dispatcher contains this change and references the same key; a representative live cycle must still confirm bot-assigned tickets are found.
 - `gl-mr-status` reaches GitLab through the services-gateway `/gitlab` API route. Gateway's existing GitLab clone credentials do not prove that API routing, so it remains a cutover gate.
 
 ## OpenCode guidance and native agents
@@ -71,50 +77,51 @@ The dispatcher gates new sessions only; in-flight sessions drain after a window 
 
 ## dev-bot pin
 
-`dev-bot` moves from `150a350` to `f23332ec8e0030c5a2d1222b3f3f45e46b8a0b51`.
+`dev-bot` moves from the upstream base `150a350` to `3825f92cc23be3021d69b5dbfec34c8efd8eb730`, the Rehor `master` tip at validation. The previous draft pin was `f23332e`.
 
-- `f23332e` is current upstream `master` (`fix(deps): update Grype to patch embedded Brotli`, #683). It contains everything the earlier draft pins provided: top-level profile `env` support (#668), registered TypeScript preflights, profile discovery with required `image`, KEDA-style schedule evaluation (#674), dispatcher-side bot Jira identity (#678), and one-unit `instanceEnv` delivery to preflights (#679).
-- Between `6b4f296` and `f23332e` only these revisions affect the dispatcher or runner: `7df34e1` (Rehor #680 ports the Fabric Access workflow preflights and adds two optional `gh-pr-status` inputs), `b7da850` (Rehor #272/274 parses an optional `sandbox.env` category and renders tier-2 secret references at dispatch time), `bcb2c34` (Rehor #688 delivers rendered `sandbox.env` through the native sandbox environment), and `4cff10c` (Rehor #682 percent-encodes the bot instance identity header in the runner entrypoint). `f23332e` is a Grype dependency bump. None of them changes the declared `gh-pr-status`/`gl-mr-status`/`jira-sprint` parameters or the profile shape used here; both profiles declare no `sandbox.env`, so the secret-delivery path stays unused.
-- Between `a113ed3` and `6b4f296` only two revisions affected this draft: `394edfd` (merged Rehor #678 / REHOR-278 dispatcher-side bot Jira identity and screenshot-upload helper) and `6b4f296` (REHOR-279 delivers the profile's approved top-level `env` to the registered TypeScript preflights as one read-only `instanceEnv` unit, never merged with the process environment, `sandbox.env`, or secret references). The revisions in between were CI workflow, image-reference, and `renovate.jsonc` chores; no other dispatcher or preflight source changes.
-- These profiles keep their settings in the explicit `jira-sprint` `with:` parameters and in `env`. The new `instanceEnv` unit is an available delivery path, not a replacement, and none of the declared preflights consumes it yet, so no profile field changes with this pin.
+- `3825f92` is current upstream `master` (`fix(preflight): ignore closed controls`, #730 — a `fabric-project-state` change this draft does not declare). It still contains everything the earlier pins provided: top-level profile `env` support (#668), registered TypeScript preflights, profile discovery with required `image`, KEDA-style schedule evaluation (#674), dispatcher-side bot Jira identity (#678), one-unit `instanceEnv` delivery (#679), and the `f23332e` Grype bump.
+- Since `f23332e`, Rehor #703, #718, #724, and #729 improved candidate and classification handling in the declared preflights. Required parameters remain compatible; newly registered Renovate and ObsInt preflights apply to other workflows.
+- The pin includes tier-2 `sandbox.env` secret rendering and delivery, but neither profile declares a secret reference yet.
+- These profiles keep their settings in the explicit `jira-sprint` `with:` parameters and in `env`. The `instanceEnv` unit is an available delivery path, not a replacement, and none of the declared preflights consumes it yet, so no profile field changes with this pin.
 - Moving the gitlink alone does not change the running image. The Kessel runner image must be rebuilt and published with this revision and the OpenCode V2 closure before dispatcher use.
 
 ## Validation performed
 
-The validation harness ran against this checkout with the pinned Rehor revision `f23332e` built from source in a separate worktree, and completed without error. The harness called the real `discoverAgentProfiles`, `validateConfig` against `createPopulatedRegistry`, and `isScheduleActive` implementations. Results:
+The validation harness ran against this checkout with the pinned Rehor revision `3825f92` built from source in a separate worktree, and completed without error. The harness called the real `discoverAgentProfiles`, `validateConfig` against `createPopulatedRegistry`, and `isScheduleActive` implementations. Results:
 
-- exactly two profiles were discovered: `gateway` and `kessel`, with the intended identities, labels, config paths, image, env, and schedules;
-- each profile's `env` was read as the preflight settings unit (instance ID, label, board, backlog, config path, engine) and passed the dispatcher's non-secret name eligibility rules, unchanged by the `instanceEnv` delivery;
-- `gh-pr-status`, `gl-mr-status`, and `jira-sprint` resolved with their effective parameters and the same defaults as the previous pin; the registry gained the four Fabric Access preflights from Rehor #680, which these profiles do not declare;
+- exactly two profiles were discovered: `gateway` and `kessel`, with the intended identities, labels, config paths, image, env, and schedules; both resolve the `jira-sprint` workflow inside the pinned submodule and declare no `sandbox.env`/`sandbox.egress`;
+- each profile's `env` was read as the preflight settings unit and passed the dispatcher's non-secret name eligibility rules; Kessel's board ID was subsequently removed to preserve legacy behavior;
+- `gh-pr-status`, `gl-mr-status`, and `jira-sprint` resolved with their effective parameters; `gh-pr-status` now also reports the new `blocked_retry_stable_identity: false` default (Rehor #720, historical parity), and `jira-sprint` keeps `interrupted_retry_minutes: 30`; the registry gained `renovate-discover`, `renovate-pr-status` (Rehor #689), and `obsint-cve-scan` (Rehor #698), which these profiles do not declare;
 - Kessel boundaries passed before/at `03:30`, before/at `00:00`, and on Sunday;
 - Gateway boundaries passed before/at Monday `07:00`, Tuesday `00:00`, Friday `23:59`, Saturday/Sunday inside the Friday-opened window, and Monday `00:00`;
 - the Python instance loader read `runtime: opencode`, `provider: vertex`, the env presets, and resolved `model=claude-opus-4-6` for both profiles;
-- PyYAML parsed both profile files and both legacy templates, and `git diff --check` was clean.
+- PyYAML parsed both profile files and both legacy templates, and `git diff --check` was clean;
+- upstream `main` advanced past the original draft base `803e0a4` to `e899534`, touching only `deploy/template.yaml` (readOnlyRootFilesystem revert and copy-home timestamp fix); the branch diff does not overlap it and the PR remains mergeable.
 
 The app-interface audit was read-only: YAML parse and `git diff --check` on the existing SaaS file, no app-interface validation tooling. Live Jira, GitHub, GitLab API routing, memory-server, proxy, Gateway, OpenShell sandbox, image, Slack delivery, and full cycle behavior are **not** validated.
 
 ## Gates before cutover
 
-1. **Dispatcher and image compatibility:** deploy a dispatcher image containing `f23332e` (current `master`) and build/publish a Kessel runner image from the same revision with the OpenCode V2 closure. Confirm the configured `latest` tag resolves to that image, then pin the digest/tag. Do not infer compatibility from a floating tag.
-2. **Bot-assigned candidate identity:** deploy a dispatcher containing Rehor #678 / REHOR-278 (`394edfd`, contained in the pin but not yet in any verified deployed image) and run representative live checks that bot-assigned sprint/backlog candidates are found, or obtain an explicit owner decision that unassigned-only intake is acceptable. The fallback is dispatcher-side.
-3. **Services gateway and credentials:** configure the authenticated services gateway for Jira, GitHub, and GitLab API routes, complete the applicable security review (including REHOR-254), and verify `gl-mr-status` works for Gateway. Keep Slack delivery fail-closed until its deployment-owned webhook is verified; never expose or rename secret values.
-4. **Native model routing:** only if the Sol/Terra/Luna split is adopted, declare Sol in an instance deployment config, confirm the shared allowlist/gateway for this image, add native agents only for real roles, and validate before changing `provider`/`model`.
-5. **Schedule and isolation:** verify both profiles report off-schedule outside their windows, dispatch inside them, and never share instance IDs, labels, boards, sessions, or checkouts. Stop the legacy deployment for an instance before the dispatcher handles it.
-6. **Cycle checks:** run a no-work cycle for each profile (no sandbox starts) and one representative work cycle per instance in an approved test/canary context, including Jira lifecycle, repo cloning, PR/MR creation, feedback handling, and cleanup.
-7. **Human review:** review the profile diff, identities, schedules, routing, image reference, configured-only board drift, and rollback readiness. GitOps/app-interface enrollment remains a separate change.
+1. **Dispatcher and image compatibility:** verify the deployed dispatcher supports these profile and preflight semantics, and build/publish a Kessel runner image containing the merged profiles and compatible Rehor revision with the OpenCode V2 closure. Confirm the configured `latest` tag resolves to that image and record its digest; recheck the mutable tag before cutover.
+2. **Bot-assigned candidate identity:** run representative live checks that bot-assigned sprint/backlog candidates are found, or obtain an explicit owner decision that unassigned-only intake is acceptable. The deployed dispatcher contains Rehor #678 / REHOR-278 and references the shared Jira identity key.
+3. **Services gateway and credentials:** configure the authenticated services gateway for Jira, GitHub, and GitLab API routes, complete the applicable security review (including REHOR-254), and verify `gl-mr-status` works for Gateway. Provision separate tier-2 Slack webhook references for both profiles and verify delivery without exposing values. Rotate both exposed webhooks and preserve the legacy secret configuration needed for rollback.
+4. **Model routing:** verify the existing Vertex `claude-opus-4-6` route works from both sandboxes. Only if the Sol/Terra/Luna split is adopted, declare Sol in an instance deployment config, confirm the shared allowlist/gateway for this image, add native agents only for real roles, and validate before changing `provider`/`model`.
+5. **Schedule and isolation:** verify both profiles report off-schedule outside their windows, dispatch inside them, and never share instance IDs, labels, boards, sessions, or checkouts. Before merging this draft, durably pause both legacy KEDA scalers and verify both deployments have zero replicas; keep them paused through repository enrollment.
+6. **Cycle checks:** resolve the no-board claim-ticket failure that can leave an assigned Jira issue without a memory task. Run a no-work cycle for each profile (no sandbox starts) and one representative work cycle per instance in an approved test/canary context, including Jira lifecycle, repo cloning, PR/MR creation, feedback handling, and cleanup.
+7. **Human review:** review the profile diff, identities, schedules, routing, image reference, and rollback readiness. GitOps/app-interface enrollment remains a separate change.
 
 Do not enroll this repository in the dispatcher until the gates pass and an owner approves the cutover.
 
 ## Rollback
 
-1. Remove this configuration repository from the dispatcher's configured repository list and verify discovery is gone.
-2. Restore any changed dispatcher image/template revision and, if the legacy deployment was stopped, its prior app-interface/GitOps configuration, replicas, KEDA windows, and image digest.
-3. Restore the previous `dev-bot` gitlink and rebuild/redeploy the prior known-good image if a new image was promoted, then confirm only one execution path is active per instance.
+1. Remove this configuration repository from the dispatcher's configured repository list, verify discovery is gone, and drain both instances' in-flight sessions. Keep both legacy scalers paused.
+2. Revert the OpenCode profile configuration on `main` so the legacy Python bots can sync a compatible configuration. Restore the prior known-good image if necessary.
+3. Restore the prior app-interface/GitOps configuration and KEDA windows, then resume the legacy scalers. Confirm only one execution path is active per instance.
 
 The legacy deploy templates are untouched, so no template rollback is required.
 
 ## Draft limitations
 
 - No dispatcher enrollment, image publication/promotion, app-interface/GitOps change, deployment, Jira write, or live cycle.
-- `jira-sprint` bot-assigned parity requires a deployed dispatcher containing merged Rehor #678 (`394edfd`) — the pin contains it, no deployed image is confirmed to — plus representative live checks; native skills/commands, sandbox MCP, GitLab API routing, and Slack delivery are unproven; `latest` is a gate, not a verified artifact.
+- `jira-sprint` bot-assigned parity still requires representative live checks; native skills/commands, sandbox MCP, GitLab API routing, model routing, and Slack delivery are unproven; the current `latest` image predates this draft and is not ready for enrollment.
 - Console Next PR #68 and HCC PR #121 are format/scope references only; this draft does not depend on their merge.
